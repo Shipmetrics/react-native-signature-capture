@@ -15,7 +15,8 @@ import android.widget.LinearLayout;
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.ReactContext;
 import com.facebook.react.bridge.WritableMap;
-import com.facebook.react.uimanager.events.RCTEventEmitter;
+import com.facebook.react.uimanager.UIManagerHelper;
+import com.facebook.react.uimanager.events.EventDispatcher;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -153,23 +154,35 @@ public class RSSignatureCaptureMainView extends LinearLayout implements OnClickL
    */
   final void saveImage() {
     File outputFile = createNewFile();
-    OutputStream fout;
     try {
-
-      fout = new FileOutputStream(outputFile);
-      this.signatureView.getSignature().compress(Bitmap.CompressFormat.PNG, 90, fout);
-      fout.flush();
-      fout.close();
+      // try-with-resources: close() also runs when sync() throws.
+      try (FileOutputStream fout = new FileOutputStream(outputFile)) {
+        this.signatureView.getSignature().compress(Bitmap.CompressFormat.PNG, 90, fout);
+        fout.flush();
+        // Force the PNG bytes to disk before close(): without fsync a power loss
+        // right after the save leaves a zero-filled file with a valid size (n-54092).
+        fout.getFD().sync();
+      }
 
       WritableMap event = Arguments.createMap();
       event.putString("pathName", "file://" + outputFile.getAbsolutePath());
-      mReactContext.getJSModule(RCTEventEmitter.class).receiveEvent(getId(), "topChange", event);
+      sendChangeEvent(event);
     } catch (IOException e) {
       Log.d("React Signature", "Exception 2: " + e);
       e.printStackTrace();
     }
   }
 
+
+  private void sendChangeEvent(WritableMap payload) {
+    EventDispatcher dispatcher = UIManagerHelper.getEventDispatcher(mReactContext);
+    if (dispatcher == null) {
+      Log.w("React Signature", "no EventDispatcher");
+      return;
+    }
+    dispatcher.dispatchEvent(
+        new RSSignatureChangeEvent(UIManagerHelper.getSurfaceId(this), getId(), payload));
+  }
 
   public void reset() {
     if (this.signatureView != null) {
@@ -181,8 +194,7 @@ public class RSSignatureCaptureMainView extends LinearLayout implements OnClickL
   public void onDragged() {
     WritableMap event = Arguments.createMap();
     event.putBoolean("dragged", true);
-    ReactContext reactContext = (ReactContext) getContext();
-    reactContext.getJSModule(RCTEventEmitter.class).receiveEvent(getId(), "topChange", event);
+    sendChangeEvent(event);
 
   }
 }
